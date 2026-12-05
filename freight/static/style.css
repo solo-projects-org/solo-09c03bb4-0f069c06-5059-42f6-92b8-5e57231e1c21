@@ -121,3 +121,25 @@ code {
 .conflict-list { padding-left: 20px; }
 .conflict-list ul { margin: 4px 0 12px; color: var(--error); }
 .conflict-list strong { color: var(--error); }
+
+.search-form {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.search-form label { flex: 1 1 260px; margin: 0; }
+.search-form button { margin-top: 0; }
+.error-card { border-color: #e7b8bc; background: #fffafa; }
+
+.pager {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+  font-size: 14px;
+}
+.pager a { color: var(--accent); text-decoration: none; }
+.pager a:hover { text-decoration: underline; }
+.table-note { margin-top: 4px; }

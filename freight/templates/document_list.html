@@ -1,0 +1,84 @@
+{# Paginated warehouse document list.  ``view`` is built in app.py:
+   cargo/round_id/page/page_count/total/rows/... plus notice & error states. #}
+{% if view.error %}
+<section class="card error-card" id="document-list">
+  <h2>已入仓单据</h2>
+  <div class="flash flash-error">
+    取数失败，暂时无法显示单据列表。请稍后
+    <a href="{{ view.retry_url }}">重试</a>；已清空本页结果，不显示可能缺项的内容。
+  </div>
+</section>
+{% elif view.notice %}
+<section class="card" id="document-list">
+  <h2>已入仓单据</h2>
+  <p class="muted">{{ view.notice }}</p>
+</section>
+{% else %}
+<section class="card" id="document-list">
+  <h2>
+    {% if view.cargo %}货名「{{ view.cargo }}」的入仓单{% else %}已入仓单据{% endif %}
+    <span class="muted small">
+      （共 {{ view.total }} {% if view.cargo %}张匹配单{% else %}张单据{% endif %}）
+    </span>
+  </h2>
+
+  {% if view.cargo %}
+  <p class="muted small">
+    按入仓时的货名计票：同一张单里简码不同但货名相同的票都算命中。
+    本轮开查时的入仓范围已固定{% if view.opened_at %}：在 {{ view.opened_at }} 之后入仓的单不在本轮内，重新开查才会纳入{% endif %}。
+    每次只取当前页。
+  </p>
+  {% endif %}
+
+  {% if view.rows %}
+  <table class="docs" id="document-table">
+    <thead>
+      <tr>
+        <th>单号</th>
+        {% if view.cargo %}<th>命中票数</th>{% else %}<th>票数</th><th>入仓时间</th>{% endif %}
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in view.rows %}
+      <tr>
+        <td>{{ row.doc_no }}</td>
+        {% if view.cargo %}
+        <td><strong>{{ row.hits }}</strong></td>
+        {% else %}
+        <td>{{ row.ticket_count }}</td>
+        <td class="muted">{{ row.imported_at }}</td>
+        {% endif %}
+        <td><a href="{{ url_for('main.document_detail', doc_no=row.doc_no) }}">查看明细</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <nav class="pager">
+    {% if view.has_prev %}
+    <a href="{{ view.prev_url }}">← 上一页</a>
+    {% else %}
+    <span class="muted">← 上一页</span>
+    {% endif %}
+    <span class="muted">第 {{ view.page }} / {{ view.page_count }} 页 · 每页 {{ view.page_size }} 张</span>
+    {% if view.has_next %}
+    <a href="{{ view.next_url }}">下一页 →</a>
+    {% else %}
+    <span class="muted">下一页 →</span>
+    {% endif %}
+  </nav>
+  {% else %}
+  <p class="muted">
+    {% if view.cargo %}没有货名为「{{ view.cargo }}」的已入仓单据。{% else %}还没有单据入仓。{% endif %}
+  </p>
+  {% endif %}
+
+  {% if view.cargo %}
+  <p class="small">
+    <a href="{{ view.new_search_url }}">按当前入仓范围重新开查</a>
+    <span class="muted">（之后新入仓的匹配单会从这一轮起纳入）</span>
+  </p>
+  {% endif %}
+</section>
+{% endif %}

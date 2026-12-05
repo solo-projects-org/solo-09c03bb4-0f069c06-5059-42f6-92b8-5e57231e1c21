@@ -58,29 +58,25 @@
 </div>
 
 <section class="card">
-  <h2>已入仓单据（{{ documents|length }}）</h2>
-  {% if documents %}
-  <table class="docs">
-    <thead>
-      <tr><th>单号</th><th>简码</th><th>票数</th><th>入仓时间</th><th></th></tr>
-    </thead>
-    <tbody>
-      {% for doc in documents %}
-      <tr>
-        <td>{{ doc.doc_no }}</td>
-        <td><code>{{ doc.code_string }}</code></td>
-        <td>{{ doc.ticket_count }}</td>
-        <td class="muted">{{ doc.imported_at }}</td>
-        <td><a href="{{ url_for('main.document_detail', doc_no=doc.doc_no) }}">查看明细</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="muted">还没有单据入仓。</p>
-  {% endif %}
-  <p class="muted small">当前码表版本：<code>{{ table_version }}</code> · {{ code_count }} 个码</p>
+  <h2>按货名翻查已入仓单据</h2>
+  <p class="muted">结算前先核对这种货票数最多的原单。按入仓时的货名计票，
+    同一张单里简码不同但货名相同的票都算命中；每次只取一页。</p>
+  <form method="get" action="{{ url_for('main.index') }}" class="search-form">
+    <label>货名
+      <input name="cargo" list="cargo-options" value="{{ view.cargo }}"
+             maxlength="100" placeholder="选择或输入货名，如 螺纹钢" autocomplete="off">
+    </label>
+    <datalist id="cargo-options">
+      {% for name in cargo_names %}<option value="{{ name }}">{% endfor %}
+    </datalist>
+    <button type="submit">开查</button>
+  </form>
+  <p class="hint">不选货名时，首页按入仓先后（最新的在前）分页显示全部单据。</p>
 </section>
+
+{% include "document_list.html" %}
+
+<p class="muted small table-note">当前码表版本：<code>{{ table_version }}</code> · {{ code_count }} 个码</p>
 
 <script>
 (function () {

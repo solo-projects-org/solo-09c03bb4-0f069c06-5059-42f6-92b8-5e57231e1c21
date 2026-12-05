@@ -231,3 +231,219 @@ def test_documents_survive_table_swap(client):
     detail = html(client.get("/document/SURVIVE-1"))
     assert "带钢" in detail and "扁钢" in detail
     assert "冷轧卷板" not in detail
+
+
+# --- home-page cargo search and paging ------------------------------------
+
+
+def import_many(client, prefix, code_string, ticket_count, count):
+    for i in range(count):
+        import_doc(client, f"{prefix}-{i:02d}", code_string, ticket_count)
+
+
+def open_round(client, cargo):
+    """Follow the search form redirect to the frozen round URL."""
+    response = client.get("/", query_string={"cargo": cargo})
+    assert response.status_code == 302
+    return response.headers["Location"]
+
+
+def list_table(body: str) -> str:
+    """The document table rows only (ignores flash messages and the form)."""
+    start = body.find("<tbody>", body.find('id="document-table"'))
+    end = body.find("</tbody>", start)
+    return body[start:end] if start >= 0 else ""
+
+
+def table_row_doc_nos(body: str) -> list[str]:
+    """First cell of each result row (doc no), in page order."""
+    rows = re.findall(r"<tr>(.*?)</tr>", list_table(body), re.S)
+    return [
+        re.search(r"<td>([^<]+)</td>", row).group(1)
+        for row in rows
+        if "<td>" in row
+    ]
+
+
+def test_unfiltered_home_pages_newest_import_first(client):
+    import_many(client, "PAGE", "AA", 2, 21)
+    first = html(client.get("/"))
+    assert "第 1 / 2 页" in first
+    table = list_table(first)
+    assert "PAGE-20" in table
+    assert "PAGE-01" in table
+    assert "PAGE-00" not in table
+
+    second = html(client.get("/?page=2"))
+    assert "第 2 / 2 页" in second
+    second_table = list_table(second)
+    assert "PAGE-00" in second_table
+    assert "PAGE-20" not in second_table
+
+
+def test_search_by_cargo_counts_tickets_and_orders_by_hits_then_import(client):
+    import_doc(client, "HIT-1", "A", 1)      # seeded TH-2026-0001 also has one 螺纹钢
+    import_doc(client, "HIT-2", "AA", 2)
+    import_doc(client, "HIT-3", "AAA", 3)
+    body = html(client.get(open_round(client, "螺纹钢")))
+    rows = re.findall(r"<td>(HIT-\d)</td>\s*<td><strong>(\d)</strong>", list_table(body))
+    assert rows == [("HIT-3", "3"), ("HIT-2", "2"), ("HIT-1", "1")]
+    assert "共 4 张匹配单" in body
+    assert table_row_doc_nos(body).count("TH-2026-0001") == 1
+
+
+def test_search_tie_lists_later_import_first(client):
+    import_doc(client, "TIE-1", "A", 1)
+    import_doc(client, "TIE-2", "A", 1)
+    body = html(client.get(open_round(client, "螺纹钢")))
+    rows = re.findall(r"<td>(TIE-\d)</td>", list_table(body))
+    assert rows[:2] == ["TIE-2", "TIE-1"]
+
+
+def test_search_counts_same_cargo_name_under_different_codes(client):
+    table = DEFAULT_SEED_CODES + "Z,螺纹钢\n"
+    assert replace(client, table).status_code == 302
+    import_doc(client, "ALIAS-1", "ZA", 2)   # both tickets are 螺纹钢
+    import_doc(client, "ALIAS-2", "A", 1)
+    body = html(client.get(open_round(client, "螺纹钢")))
+    rows = re.findall(r"<td>(ALIAS-\d)</td>\s*<td><strong>(\d)</strong>", list_table(body))
+    assert rows == [("ALIAS-1", "2"), ("ALIAS-2", "1")]
+
+
+def test_search_only_lists_matching_documents_once(client):
+    import_doc(client, "ONCE-1", "AA", 2)
+    import_doc(client, "OTHER-1", "ABEBCACD", 4)   # no 螺纹钢
+    body = html(client.get(open_round(client, "螺纹钢")))
+    table = list_table(body)
+    assert table_row_doc_nos(body).count("ONCE-1") == 1
+    assert "OTHER-1" not in table
+    # the seeded document also carries one 螺纹钢 ticket
+    assert "共 2 张匹配单" in body
+
+
+def test_round_freezes_scope_across_pages_and_refresh(client):
+    import_many(client, "FROZEN", "AA", 2, 24)
+    location = open_round(client, "螺纹钢")
+    first = html(client.get(location))
+    assert "第 1 / 2 页" in first
+    assert "共 25 张匹配单" in first   # 24 new + seeded document
+
+    # Import a matching document after the round was opened.
+    import_doc(client, "LATE-1", "AA", 2)
+
+    # Page 2 and a refresh of the round keep the original 25-document scope.
+    second = html(client.get(location + "&page=2"))
+    assert "第 2 / 2 页" in second
+    assert "LATE-1" not in list_table(second)
+    refreshed = html(client.get(location))
+    assert "共 25 张匹配单" in refreshed
+    assert "LATE-1" not in list_table(refreshed)
+
+    # A new round picks the late document up.
+    new_location = open_round(client, "螺纹钢")
+    body = html(client.get(new_location))
+    assert "共 26 张匹配单" in body
+    assert "LATE-1" in list_table(body)
+
+
+def test_search_page_only_reads_one_page(client, tmp_path, monkeypatch):
+    import_many(client, "LIMIT", "AA", 2, 30)
+    location = open_round(client, "螺纹钢")
+    assert "第 1 / 2 页" in html(client.get(location))
+
+    from freight import app as app_module
+
+    seen_offsets = []
+    original = app_module.db.list_search_hits_page
+
+    def spy(conn, round_id, offset, limit):
+        seen_offsets.append((offset, limit))
+        return original(conn, round_id, offset, limit)
+
+    monkeypatch.setattr(app_module.db, "list_search_hits_page", spy)
+    html(client.get(location + "&page=2"))
+    assert seen_offsets == [(20, app_module.PAGE_SIZE)]
+
+    seen_offsets.clear()
+    html(client.get(location))
+    assert seen_offsets == [(0, app_module.PAGE_SIZE)]
+
+
+def test_failed_search_read_shows_retry_and_no_partial_rows(client):
+    import_doc(client, "FAIL-1", "AA", 2)
+    location = open_round(client, "螺纹钢")
+    assert "FAIL-1" in list_table(html(client.get(location)))
+
+    from freight import app as app_module
+
+    def explode(*args, **kwargs):
+        raise __import__("sqlite3").OperationalError("database unavailable")
+
+    original = app_module.db.find_search_round
+    app_module.db.find_search_round = explode
+    try:
+        response = client.get(location)
+    finally:
+        app_module.db.find_search_round = original
+
+    body = html(response)
+    assert response.status_code == 503
+    assert "取数失败" in body and "重试" in body
+    assert "FAIL-1" not in list_table(body)
+    assert "<table" not in body.split("document-list")[1]
+
+    # After the failure clears, the same URL works again.
+    assert "FAIL-1" in list_table(html(client.get(location)))
+
+
+def test_failed_unfiltered_read_shows_retry(client):
+    import_doc(client, "FAIL-2", "AA", 2)
+
+    from freight import app as app_module
+
+    def explode(*args, **kwargs):
+        raise __import__("sqlite3").OperationalError("database unavailable")
+
+    original = app_module.db.count_documents
+    app_module.db.count_documents = explode
+    try:
+        response = client.get("/")
+    finally:
+        app_module.db.count_documents = original
+
+    body = html(response)
+    assert response.status_code == 503
+    assert "取数失败" in body
+    assert "FAIL-2" not in list_table(body)
+
+
+def test_full_pagination_returns_each_match_once_in_order(client):
+    # Hits cycle 1..4 so ordering has ties; the tie-break is the later import.
+    for i in range(40):
+        tickets = (i % 4) + 1
+        import_doc(client, f"ALL-{i:02d}", "A" * tickets, tickets)
+
+    location = open_round(client, "螺纹钢")
+    seen = []
+    url = location
+    while url:
+        body = html(client.get(url))
+        seen += [
+            (doc_no, int(hits))
+            for doc_no, hits in re.findall(
+                r"<td>(ALL-\d\d)</td>\s*\n\s*<td><strong>(\d+)</strong>",
+                list_table(body),
+            )
+        ]
+        nexts = re.findall(r'href="([^"]*)">下一页', body)
+        url = nexts[0].replace("&amp;", "&") if nexts else None
+
+    expected = sorted(
+        [(f"ALL-{i:02d}", (i % 4) + 1) for i in range(40)],
+        key=lambda item: (-item[1], -int(item[0][4:])),
+    )
+    # The seeded document also carries one 螺纹钢 ticket; it is matched too
+    # but has no "ALL-" doc no, so only the ALL rows are compared here.
+    assert len(seen) == 40
+    assert len({doc_no for doc_no, _ in seen}) == 40
+    assert seen == expected

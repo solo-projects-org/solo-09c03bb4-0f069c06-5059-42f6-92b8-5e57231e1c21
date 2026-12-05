@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}取数失败{% endblock %}
+{% block content %}
+<section class="card error-card">
+  <h2>取数失败</h2>
+  <p>暂时无法读取数据，页面未显示可能缺项的内容。请稍后重试。</p>
+  <p><a href="{{ url_for('main.index') }}">返回首页</a></p>
+</section>
+{% endblock %}

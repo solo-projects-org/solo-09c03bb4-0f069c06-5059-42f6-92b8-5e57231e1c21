@@ -1,12 +1,16 @@
 """SQLite persistence for the code table, source documents and ticket lines.
 
-The app keeps three kinds of state:
+The app keeps these kinds of state:
 
 * ``code_table`` - the single, replaceable code table;
 * ``documents`` / ``cargo_lines`` - immutable snapshots of every document that
   was put into the warehouse (ticket order is preserved);
 * ``previews`` - short-lived, server-side previews that a confirm request may
-  refer to.  A preview is bound to the code-table version it was made against.
+  refer to.  A preview is bound to the code-table version it was made against;
+* ``search_rounds`` / ``search_round_hits`` - frozen cargo-name searches.  A
+  round records the warehouse frontier (``max_doc_id``) and the per-document
+  match count, computed once when the round opens.  Page requests read only
+  this snapshot.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ CREATE TABLE IF NOT EXISTS cargo_lines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cargo_lines_doc ON cargo_lines(doc_id, ticket_no);
+CREATE INDEX IF NOT EXISTS idx_cargo_lines_cargo ON cargo_lines(cargo, doc_id);
 
 CREATE TABLE IF NOT EXISTS previews (
     token         TEXT PRIMARY KEY,
@@ -56,6 +61,30 @@ CREATE TABLE IF NOT EXISTS previews (
     table_version TEXT NOT NULL,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- A cargo-name search "round".  ``max_doc_id`` freezes the warehouse range at
+-- open time, so refreshes and later pages never pick up documents imported
+-- after the round was opened.  ``search_round_hits`` is a per-round snapshot of
+-- ticket counts, built once by scanning cargo_lines; page requests only read
+-- this small table and never re-count tickets or split documents again.
+CREATE TABLE IF NOT EXISTS search_rounds (
+    round_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    cargo      TEXT NOT NULL,
+    max_doc_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS search_round_hits (
+    round_id INTEGER NOT NULL REFERENCES search_rounds(round_id) ON DELETE CASCADE,
+    doc_id   INTEGER NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    hits     INTEGER NOT NULL,
+    PRIMARY KEY (round_id, doc_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_round_hits_order
+    ON search_round_hits(round_id, hits DESC, doc_id DESC);
+CREATE INDEX IF NOT EXISTS idx_round_hits_doc
+    ON search_round_hits(doc_id);
 """
 
 TABLE_VERSION_KEY = "code_table_version"
@@ -157,6 +186,25 @@ def list_documents(database_path: str) -> list[sqlite3.Row]:
         conn.close()
 
 
+def list_documents_page(
+    conn: sqlite3.Connection, offset: int, limit: int
+) -> list[sqlite3.Row]:
+    """Documents in import order (most recent first) for the unfiltered home page.
+
+    Ordered by ``doc_id`` (the import sequence), so "newest import first" is
+    stable even when ``imported_at`` has second-level ties.
+    """
+    return conn.execute(
+        "SELECT doc_id, doc_no, code_string, ticket_count, imported_at FROM documents "
+        "ORDER BY doc_id DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    ).fetchall()
+
+
+def count_documents(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM documents").fetchone()["n"]
+
+
 def get_document(database_path: str, doc_no: str) -> sqlite3.Row | None:
     conn = connect(database_path)
     try:
@@ -193,6 +241,16 @@ def read_all_documents(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def list_imported_cargo_names(conn: sqlite3.Connection) -> list[str]:
+    """Every cargo name stored on a ticket line, in import order."""
+    return [
+        row["cargo"]
+        for row in conn.execute(
+            "SELECT DISTINCT cargo FROM cargo_lines ORDER BY cargo"
+        ).fetchall()
+    ]
+
+
 def insert_document(
     conn: sqlite3.Connection,
     doc_no: str,
@@ -220,6 +278,9 @@ def insert_document(
             for ticket_no, code in enumerate(segmentation, start=1)
         ],
     )
+    # Open search rounds are deliberately left untouched: they keep the
+    # warehouse range frozen at open time, so a document imported now only
+    # appears in searches opened from now on.
     return doc_id
 
 
@@ -258,3 +319,82 @@ def find_preview(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
 
 def delete_preview(conn: sqlite3.Connection, token: str) -> None:
     conn.execute("DELETE FROM previews WHERE token = ?", (token,))
+
+
+# --- cargo-name search rounds ---------------------------------------------
+
+
+def create_search_round(conn: sqlite3.Connection, cargo: str) -> int:
+    """Freeze the current warehouse range and count matching documents.
+
+    A document is a hit when any of its stored cargo lines (the snapshot taken
+    at import time) carries the exact cargo name.  ``hits`` is the number of
+    such lines in that document -- not the document's total ticket count -- so
+    a document can match through several distinct short codes of the same cargo
+    name.
+
+    The scan runs once per round; page reads afterwards only touch
+    ``search_round_hits`` and never re-count tickets or re-read paperwork.
+    The caller commits the transaction.
+    """
+    max_doc_id = conn.execute(
+        "SELECT COALESCE(MAX(doc_id), 0) AS n FROM documents"
+    ).fetchone()["n"]
+    cur = conn.execute(
+        "INSERT INTO search_rounds(cargo, max_doc_id) VALUES(?, ?)",
+        (cargo, max_doc_id),
+    )
+    round_id = cur.lastrowid
+    # Only documents up to the frontier can match; later ones are picked up by
+    # a new round, not by this one.
+    conn.execute(
+        "INSERT INTO search_round_hits(round_id, doc_id, hits) "
+        "SELECT ?, doc_id, COUNT(*) FROM cargo_lines "
+        "WHERE cargo = ? AND doc_id <= ? GROUP BY doc_id",
+        (round_id, cargo, max_doc_id),
+    )
+    return round_id
+
+
+def find_search_round(conn: sqlite3.Connection, round_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT round_id, cargo, max_doc_id, created_at FROM search_rounds "
+        "WHERE round_id = ?",
+        (round_id,),
+    ).fetchone()
+
+
+def list_search_hits_page(
+    conn: sqlite3.Connection, round_id: int, offset: int, limit: int
+) -> list[sqlite3.Row]:
+    """One page of a round's hits: most hits first, ties newer import first.
+
+    Ordering uses the hits table's own columns so the composite index serves
+    both the sort and the LIMIT/OFFSET; earlier pages are not read again.
+    """
+    return conn.execute(
+        "SELECT d.doc_no, h.hits "
+        "FROM search_round_hits h JOIN documents d ON d.doc_id = h.doc_id "
+        "WHERE h.round_id = ? "
+        "ORDER BY h.hits DESC, h.doc_id DESC LIMIT ? OFFSET ?",
+        (round_id, limit, offset),
+    ).fetchall()
+
+
+def count_search_hits(conn: sqlite3.Connection, round_id: int) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) AS n FROM search_round_hits WHERE round_id = ?",
+        (round_id,),
+    ).fetchone()["n"]
+
+
+def prune_search_rounds(conn: sqlite3.Connection, keep: int) -> None:
+    """Drop rounds older than the newest ``keep`` ones; hit snapshots cascade."""
+    if keep < 1:
+        keep = 1
+    newest = conn.execute(
+        "SELECT COALESCE(MAX(round_id), 0) AS n FROM search_rounds"
+    ).fetchone()["n"]
+    cutoff = newest - keep
+    if cutoff > 0:
+        conn.execute("DELETE FROM search_rounds WHERE round_id <= ?", (cutoff,))
