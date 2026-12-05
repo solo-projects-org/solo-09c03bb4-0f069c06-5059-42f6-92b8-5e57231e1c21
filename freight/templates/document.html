@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}单据 {{ doc.doc_no }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>单据 {{ doc.doc_no }}</h2>
+  <p class="muted">连写简码 <code>{{ doc.code_string }}</code> · {{ doc.ticket_count }} 票 ·
+     入仓时间 {{ doc.imported_at }}</p>
+  <p class="muted small">入仓时的切法：{% for code in segmentation %}<code>{{ code }}</code>{% if not loop.last %} → {% endif %}{% endfor %}</p>
+  <table class="lines">
+    <thead><tr><th>票序</th><th>简码</th><th>货种</th></tr></thead>
+    <tbody>
+      {% for line in lines %}
+      <tr>
+        <td>{{ line.ticket_no }}</td>
+        <td><code>{{ line.code }}</code></td>
+        <td>{{ line.cargo }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">货种明细是入仓当时的快照；更换码表不会改动已入仓单据。</p>
+  <p><a href="{{ url_for('main.index') }}">返回录入</a></p>
+</section>
+{% endblock %}

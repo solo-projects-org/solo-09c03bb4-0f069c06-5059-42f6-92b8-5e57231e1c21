@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}码表{% endblock %}
+{% block content %}
+<div class="grid">
+  <section class="card">
+    <h2>整份更换码表</h2>
+    <p class="muted">每行一条：<code>简码,货名</code>。简码最长 6 位，同一简码只能出现一次。</p>
+    {% if form_errors %}
+    <div class="flash flash-error">
+      <p>码表未通过校验，未做任何更换：</p>
+      <ul>{% for error in form_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.replace_table') }}">
+      <textarea name="code_table" rows="22" spellcheck="false">{{ submitted }}</textarea>
+      <button type="submit">校验并换表</button>
+    </form>
+    <form method="post" action="{{ url_for('main.reset_default_table') }}" class="inline">
+      <button type="submit" class="ghost">恢复演示码表</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>当前生效码表</h2>
+    <p class="muted small">版本 <code>{{ table_version }}</code> · {{ codes|length }} 个码</p>
+    {% if codes %}
+    <table class="codes">
+      <thead><tr><th>简码</th><th>货种</th></tr></thead>
+      <tbody>
+        {% for code, cargo in codes.items() %}
+        <tr><td><code>{{ code }}</code></td><td>{{ cargo }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">码表为空。</p>
+    {% endif %}
+  </section>
+</div>
+
+{% if conflicts %}
+<section class="card conflict">
+  <h2>换表被拒绝</h2>
+  <p>新码表会让以下已入仓单据拆不出、出现多解或改变原明细，因此未做更换；
+     旧码表和已入仓明细照常使用。</p>
+  <ul class="conflict-list">
+    {% for item in conflicts %}
+    <li>
+      <strong>单号 {{ item.doc_no }}</strong>
+      <ul>{% for reason in item.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

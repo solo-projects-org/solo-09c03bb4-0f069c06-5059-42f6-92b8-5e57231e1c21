@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid">
+  <section class="card">
+    <h2>录入原单</h2>
+    <p class="muted">旧理货单只有单号、连写简码和实点票数。简码 1～6 位，每个码对应一种货。</p>
+    <form method="post" action="{{ url_for('main.preview') }}">
+      <label>单号
+        <input name="doc_no" value="{{ form_values.doc_no }}" maxlength="40"
+               placeholder="如 TH-2026-0002" required>
+      </label>
+      <label>连写简码
+        <input name="code_string" value="{{ form_values.code_string }}" maxlength="600"
+               placeholder="如 ABEBCACD" required autocomplete="off">
+      </label>
+      <label>实点票数
+        <input name="ticket_count" type="number" min="1" max="500"
+               value="{{ form_values.ticket_count }}" placeholder="如 4" required>
+      </label>
+      <button type="submit">按票数预览拆码</button>
+      <button type="button" class="ghost" id="fill-sample">填入试单</button>
+    </form>
+    <p class="hint">试单：单号 <code>{{ sample.doc_no }}</code>，
+      简码 <code>{{ sample.code_string }}</code>，票数 <code>{{ sample.ticket_count }}</code>。</p>
+  </section>
+
+  <section class="card">
+    <h2>本次预览</h2>
+    {% if preview is none %}
+      <p class="muted">提交原单后在此核对拆码结果。只有切法唯一才可确认入仓。</p>
+    {% elif preview.stale %}
+      <div class="flash flash-error">
+        单号 {{ preview.doc_no }} 的旧预览是在旧码表下生成的，已失效，请重新提交并核对后再确认。
+      </div>
+    {% else %}
+      <p>单号 <strong>{{ preview.doc_no }}</strong> ·
+         简码 <code>{{ preview.code_string }}</code> ·
+         {{ preview.ticket_count }} 票</p>
+      <table class="lines">
+        <thead><tr><th>票序</th><th>简码</th><th>货种</th></tr></thead>
+        <tbody>
+          {% for line in preview.lines %}
+          <tr>
+            <td>{{ line.ticket_no }}</td>
+            <td><code>{{ line.code }}</code></td>
+            <td>{{ line.cargo }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="ok">切法唯一，可确认入仓。</p>
+      <form method="post" action="{{ url_for('main.confirm') }}">
+        <input type="hidden" name="token" value="{{ preview.token }}">
+        <button type="submit">确认入仓</button>
+      </form>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>已入仓单据（{{ documents|length }}）</h2>
+  {% if documents %}
+  <table class="docs">
+    <thead>
+      <tr><th>单号</th><th>简码</th><th>票数</th><th>入仓时间</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for doc in documents %}
+      <tr>
+        <td>{{ doc.doc_no }}</td>
+        <td><code>{{ doc.code_string }}</code></td>
+        <td>{{ doc.ticket_count }}</td>
+        <td class="muted">{{ doc.imported_at }}</td>
+        <td><a href="{{ url_for('main.document_detail', doc_no=doc.doc_no) }}">查看明细</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有单据入仓。</p>
+  {% endif %}
+  <p class="muted small">当前码表版本：<code>{{ table_version }}</code> · {{ code_count }} 个码</p>
+</section>
+
+<script>
+(function () {
+  var button = document.getElementById('fill-sample');
+  var form = document.querySelector('form[action$="/preview"]');
+  button.addEventListener('click', function () {
+    form.elements.doc_no.value = {{ sample.doc_no|tojson }};
+    form.elements.code_string.value = {{ sample.code_string|tojson }};
+    form.elements.ticket_count.value = {{ sample.ticket_count|tojson }};
+  });
+})();
+</script>
+{% endblock %}
